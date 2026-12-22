@@ -217,14 +217,14 @@ func fetchAnthropic(client *http.Client, t TileConfig) ProviderResult {
 		return claudeFail(r, "error", "Anthropic is rate-limiting the usage endpoint (HTTP 429); next try at "+st.nextTry.UTC().Format("15:04:05Z")+".")
 	}
 
-	// A token the file itself marks as expired is exchanged first: calling the
-	// usage endpoint with it only earns a 401 or, after a while, a long 429.
-	// A token that still looks valid is refreshed only on 401.
+	// A token the file itself marks as expired is exchanged first, so the usage
+	// endpoint normally never sees a dead token. A failed exchange is not fatal:
+	// expiresAt can be stale or the clock skewed, so the usage call still runs
+	// and the 401 handling below decides. A token that still looks valid is
+	// refreshed only on 401.
 	tokenURL := t.GetOr("TOKEN_URL", defaultClaudeTokenURL)
 	if exp := creds.ClaudeAiOauth.ExpiresAt; exp > 0 && creds.ClaudeAiOauth.RefreshToken != "" && float64(time.Now().UnixMilli()) >= exp {
-		if err := claudeTryRefresh(client, tokenURL, path, &creds); err != nil {
-			return claudeFail(r, "error", "Token expired and refresh failed: "+safeProviderError(err))
-		}
+		_ = claudeTryRefresh(client, tokenURL, path, &creds)
 	}
 	body, status, retryAfter, err := claudeGet(client, usageURL, creds.ClaudeAiOauth.AccessToken)
 	if err != nil {

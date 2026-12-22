@@ -169,3 +169,51 @@ func TestClaudeRefreshesExpiredTokenBeforeUsage(t *testing.T) {
 		t.Fatalf("usage calls = %d, want 1", n)
 	}
 }
+
+// claudeExpiredTile is a claude tile whose credentials file marks the token as
+// expired and whose token endpoint always fails.
+func claudeExpiredTile(t *testing.T, id string, usage http.HandlerFunc) (TileConfig, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	var tokenCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tokenCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(tokenSrv.Close)
+	tile, calls := claudeTestTile(t, id, usage)
+	path := os.Getenv(tile.EnvKey("AUTH_FILE"))
+	if err := os.WriteFile(path, []byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-refresh","expiresAt":1000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(tile.EnvKey("TOKEN_URL"), tokenSrv.URL)
+	return tile, calls, &tokenCalls
+}
+
+// A failed proactive refresh does not skip the usage call: a token that still
+// works despite a stale expiresAt keeps the tile alive.
+func TestClaudeFailedProactiveRefreshStillTriesUsage(t *testing.T) {
+	tile, calls, tokenCalls := claudeExpiredTile(t, "claude-stale-expiry-test", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(claudeUsageOK))
+	})
+	if r := fetchAnthropic(http.DefaultClient, tile); r.Status != "ok" {
+		t.Fatalf("unexpected result %+v", r)
+	}
+	if calls.Load() != 1 || tokenCalls.Load() != 1 {
+		t.Fatalf("usage calls = %d, token calls = %d, want 1 and 1", calls.Load(), tokenCalls.Load())
+	}
+}
+
+// When the token really is dead, the 401 path reports the refresh failure and
+// the cooldown keeps the token endpoint from being called a second time.
+func TestClaudeFailedRefreshAndDeadTokenReportsError(t *testing.T) {
+	tile, calls, tokenCalls := claudeExpiredTile(t, "claude-dead-token-test", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	r := fetchAnthropic(http.DefaultClient, tile)
+	if r.Status != "error" || !strings.Contains(r.Message, "Token expired and refresh failed") {
+		t.Fatalf("unexpected result %+v", r)
+	}
+	if calls.Load() != 1 || tokenCalls.Load() != 1 {
+		t.Fatalf("usage calls = %d, token calls = %d, want 1 and 1", calls.Load(), tokenCalls.Load())
+	}
+}
