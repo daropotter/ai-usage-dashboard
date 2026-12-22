@@ -19,11 +19,14 @@ import (
 // called, no prompts are sent.
 const (
 	defaultClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
-	defaultClaudeTokenURL = "https://console.anthropic.com/v1/oauth/token"
+	defaultClaudeTokenURL = "https://platform.claude.com/v1/oauth/token"
 	// Public Claude Code OAuth client id (not a secret).
 	claudeClientID   = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	claudeUserAgent  = "claude-code/2.1.0"
 	claudeBetaHeader = "oauth-2025-04-20"
+	// The token endpoint answers 429 to "anthropic" and "claude-code/..." user
+	// agents regardless of load, and accepts an honest one (checked 2026-12-22).
+	claudeTokenUserAgent = "ai-usage-dashboard/1.0"
 )
 
 // Token refresh is protected by a lock (single-flight) and a cooldown so that
@@ -214,9 +217,15 @@ func fetchAnthropic(client *http.Client, t TileConfig) ProviderResult {
 		return claudeFail(r, "error", "Anthropic is rate-limiting the usage endpoint (HTTP 429); next try at "+st.nextTry.UTC().Format("15:04:05Z")+".")
 	}
 
-	// Refresh only on 401 — no proactive refresh. The Anthropic token endpoint
-	// is heavily rate-limited (429), so we do not hammer it on
-	// every dashboard visit while the current token still works.
+	// A token the file itself marks as expired is exchanged first: calling the
+	// usage endpoint with it only earns a 401 or, after a while, a long 429.
+	// A token that still looks valid is refreshed only on 401.
+	tokenURL := t.GetOr("TOKEN_URL", defaultClaudeTokenURL)
+	if exp := creds.ClaudeAiOauth.ExpiresAt; exp > 0 && creds.ClaudeAiOauth.RefreshToken != "" && float64(time.Now().UnixMilli()) >= exp {
+		if err := claudeTryRefresh(client, tokenURL, path, &creds); err != nil {
+			return claudeFail(r, "error", "Token expired and refresh failed: "+safeProviderError(err))
+		}
+	}
 	body, status, retryAfter, err := claudeGet(client, usageURL, creds.ClaudeAiOauth.AccessToken)
 	if err != nil {
 		return claudeFail(r, "error", safeProviderError(err))
@@ -226,7 +235,7 @@ func fetchAnthropic(client *http.Client, t TileConfig) ProviderResult {
 		if creds.ClaudeAiOauth.RefreshToken == "" {
 			return claudeFail(r, "error", "Token expired or was revoked and the file has no claudeAiOauth.refreshToken. Update "+t.EnvKey("AUTH_FILE")+".")
 		}
-		if err := claudeTryRefresh(client, t.GetOr("TOKEN_URL", defaultClaudeTokenURL), path, &creds); err != nil {
+		if err := claudeTryRefresh(client, tokenURL, path, &creds); err != nil {
 			return claudeFail(r, "error", "Token expired and refresh failed: "+safeProviderError(err))
 		}
 		body, status, retryAfter, err = claudeGet(client, usageURL, creds.ClaudeAiOauth.AccessToken)
@@ -407,7 +416,7 @@ func refreshClaude(client *http.Client, tokenURL, path string, creds *claudeCred
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "anthropic")
+	req.Header.Set("User-Agent", claudeTokenUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
