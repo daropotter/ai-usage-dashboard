@@ -139,3 +139,33 @@ func TestClaudeRefreshOn401(t *testing.T) {
 		t.Fatalf("rotated tokens were not written back: %s", saved)
 	}
 }
+
+// A token the credentials file marks as expired is refreshed before the usage
+// endpoint is called, so the dead token is never sent there.
+func TestClaudeRefreshesExpiredTokenBeforeUsage(t *testing.T) {
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenSrv.Close)
+
+	tile, calls := claudeTestTile(t, "claude-expired-test", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new-access" {
+			t.Errorf("usage endpoint got %q", r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte(claudeUsageOK))
+	})
+	path := os.Getenv(tile.EnvKey("AUTH_FILE"))
+	if err := os.WriteFile(path, []byte(`{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-refresh","expiresAt":1000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(tile.EnvKey("TOKEN_URL"), tokenSrv.URL)
+
+	if r := fetchAnthropic(http.DefaultClient, tile); r.Status != "ok" {
+		t.Fatalf("unexpected result %+v", r)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("usage calls = %d, want 1", n)
+	}
+}
