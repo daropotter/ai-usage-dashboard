@@ -19,11 +19,14 @@ import (
 // called, no prompts are sent.
 const (
 	defaultClaudeUsageURL = "https://api.anthropic.com/api/oauth/usage"
-	defaultClaudeTokenURL = "https://console.anthropic.com/v1/oauth/token"
+	defaultClaudeTokenURL = "https://platform.claude.com/v1/oauth/token"
 	// Public Claude Code OAuth client id (not a secret).
 	claudeClientID   = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	claudeUserAgent  = "claude-code/2.1.0"
 	claudeBetaHeader = "oauth-2025-04-20"
+	// The token endpoint answers 429 to "anthropic" and "claude-code/..." user
+	// agents regardless of load, and accepts an honest one (checked 2026-12-22).
+	claudeTokenUserAgent = "ai-usage-dashboard/1.0"
 )
 
 // Token refresh is protected by a lock (single-flight) and a cooldown so that
@@ -407,7 +410,7 @@ func refreshClaude(client *http.Client, tokenURL, path string, creds *claudeCred
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "anthropic")
+	req.Header.Set("User-Agent", claudeTokenUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
